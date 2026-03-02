@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>Podcast 專業音樂波紋播放器</title>
+    <style>
+        /* Spotify 風格深色主題 */
+        body { background: #121212; color: #b3b3b3; font-family: 'Segoe UI', system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; margin: 0; overflow: hidden; }
+        .container { text-align: center; width: 95%; max-width: 1100px; }
+        
+        /* 巨大對稱波紋畫布 */
+        #visualizer { width: 100%; height: 450px; background: #000; border-radius: 12px; margin-bottom: 25px; box-shadow: 0 8px 24px rgba(0,0,0,0.6); }
+        
+        /* 控制面板 */
+        .controls { background: #181818; padding: 25px; border-radius: 15px; box-shadow: 0 4px 15px rgba(0,0,0,0.5); border: 1px solid #282828; }
+        
+        /* 時間顯示器 ( monospace 字體防止跳動 ) */
+        .time-display { font-size: 1.8rem; margin-bottom: 15px; font-family: 'Courier New', monospace; color: #1db954; font-weight: bold; text-shadow: 0 0 8px rgba(29,185,84,0.4); }
+        
+        /* 進度條自訂 */
+        .progress-container { width: 100%; display: flex; align-items: center; gap: 10px; margin-bottom: 20px; }
+        #progressBar { flex-grow: 1; height: 10px; cursor: pointer; accent-color: #1db954; }
+        .time-label { font-size: 0.9rem; color: #535353; font-family: monospace; }
+        
+        /* 按鈕樣式 */
+        .btn-group { margin-bottom: 25px; }
+        button { padding: 14px 30px; font-size: 1.1rem; cursor: pointer; background: #282828; color: white; border: none; border-radius: 50px; margin: 0 10px; transition: all 0.2s ease-in-out; font-weight: bold; text-transform: uppercase; letter-spacing: 1px; }
+        button:hover { background: #3e3e3e; transform: scale(1.05); }
+        button:active { background: #1aa34a; color: #000; }
+        
+        /* 控制滑塊 */
+        .sliders { display: flex; justify-content: space-around; gap: 40px; }
+        .slider-group { display: flex; flex-direction: column; align-items: center; flex: 1; background: #282828; padding: 20px; border-radius: 10px; border: 1px solid #333; }
+        .slider-group label { font-size: 1rem; margin-bottom: 12px; color: #a7a7a7; letter-spacing: 1.5px; }
+        input[type="range"] { width: 100%; cursor: pointer; accent-color: #1db954; }
+        
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <canvas id="visualizer"></canvas>
+
+    <div class="controls">
+        <div class="time-display">
+            <span id="currentTime">00:00</span> / <span id="duration">--:--</span>
+        </div>
+
+        <div class="progress-container">
+            <span class="time-label">00:00</span>
+            <input type="range" id="progressBar" value="0" min="0" step="0.01">
+            <span class="time-label" id="durLabel">--:--</span>
+        </div>
+
+        <div class="btn-group">
+            <button id="btnPrev">⏪ 倒轉 (←)</button>
+            <button id="btnPlay">▶ 播放 / 暫停 (Space)</button>
+            <button id="btnNext">快轉 (→) ⏩</button>
+        </div>
+
+        <div class="sliders">
+            <div class="slider-group">
+                <label>音量: <span id="volVal">80</span>%</label>
+                <input type="range" id="volSlider" min="0" max="1" step="0.01" value="0.8">
+            </div>
+            <div class="slider-group">
+                <label>播放速度: <span id="speedVal">1.0</span>x</label>
+                <input type="range" id="speedSlider" min="0.33" max="3" step="0.01" value="1">
+            </div>
+        </div>
+    </div>
+</div>
+
+<audio id="audio" src="podcast.mp3" preload="metadata"></audio>
+
+<script>
+    const audio = document.getElementById('audio');
+    const canvas = document.getElementById('visualizer');
+    const ctx = canvas.getContext('2d');
+    
+    // UI 元件
+    const btnPlay = document.getElementById('btnPlay');
+    const progressBar = document.getElementById('progressBar');
+    const speedSlider = document.getElementById('speedSlider');
+    const volSlider = document.getElementById('volSlider');
+    const currTimeText = document.getElementById('currentTime');
+    const durTimeText = document.getElementById('duration');
+    const durLabel = document.getElementById('durLabel');
+
+    let audioCtx, analyser, source, dataArray;
+    let isInitialized = false;
+
+    // 初始化音訊引擎與波紋設定
+    function initAudio() {
+        if (isInitialized) return;
+        try {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            analyser = audioCtx.createAnalyser();
+            source = audioCtx.createMediaElementSource(audio);
+            source.connect(analyser);
+            analyser.connect(audioCtx.destination);
+            
+            // 波紋細膩度設定
+            analyser.fftSize = 256; // 音樂條的數量 (fftSize / 2)，256 畫出來大約 64-100 根條狀圖，最剛好
+            analyser.smoothingTimeConstant = 0.8; // 0~1 之間，值越大波浪起伏越平滑、有液體感
+            
+            const bufferLength = analyser.frequencyBinCount;
+            dataArray = new Uint8Array(bufferLength);
+            isInitialized = true;
+            drawWaveform(); // 開始繪製
+        } catch (e) {
+            console.error("AudioContext 初始化失敗:", e);
+        }
+    }
+
+    // 格式化時間 (秒 -> 分:秒)
+    function formatTime(secs) {
+        if (isNaN(secs) || secs === Infinity) return "00:00";
+        const m = Math.floor(secs / 60);
+        const s = Math.floor(secs % 60);
+        return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+    }
+
+    // 資料載入後顯示總時長
+    audio.onloadedmetadata = () => {
+        const timeStr = formatTime(audio.duration);
+        durTimeText.innerText = timeStr;
+        durLabel.innerText = timeStr;
+    };
+
+    // 播放/暫停邏輯
+    function togglePlay() {
+        initAudio(); // 確保使用者互動後啟動
+        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+        
+        if (audio.paused) {
+            audio.play().catch(e => console.log("播放被攔截:", e));
+            btnPlay.innerHTML = "⏸ 暫停 (Space)";
+        } else {
+            audio.pause();
+            btnPlay.innerHTML = "▶ 播放 (Space)";
+        }
+    }
+
+    btnPlay.onclick = togglePlay;
+
+    // 更新進度條與時間
+    audio.ontimeupdate = () => {
+        if (!isNaN(audio.duration)) {
+            const perc = (audio.currentTime / audio.duration) * 100;
+            progressBar.value = perc;
+            currTimeText.innerText = formatTime(audio.currentTime);
+        }
+    };
+
+    // 拖曳進度條
+    progressBar.oninput = () => {
+        if(!audio.duration) return;
+        const time = (progressBar.value / 100) * audio.duration;
+        audio.currentTime = time;
+    };
+
+    // 速度控制
+    speedSlider.oninput = () => {
+        const val = parseFloat(speedSlider.value);
+        audio.playbackRate = val;
+        document.getElementById('speedVal').innerText = val.toFixed(2);
+    };
+
+    // 音量控制
+    volSlider.oninput = () => {
+        audio.volume = volSlider.value;
+        document.getElementById('volVal').innerText = Math.round(volSlider.value * 100);
+    };
+
+    // --- 鍵盤控制 ---
+    window.addEventListener('keydown', (e) => {
+        if (document.activeElement.type === 'range') return; // 如果正在拖曳拉條，禁用鍵盤
+
+        switch(e.code) {
+            case "Space":
+                e.preventDefault();
+                togglePlay();
+                break;
+            case "ArrowRight":
+                e.preventDefault();
+                audio.currentTime += 5;
+                break;
+            case "ArrowLeft":
+                e.preventDefault();
+                audio.currentTime -= 5;
+                break;
+            case "ArrowUp":
+                e.preventDefault();
+                speedSlider.value = parseFloat(speedSlider.value) + 0.1;
+                speedSlider.oninput();
+                break;
+            case "ArrowDown":
+                e.preventDefault();
+                speedSlider.value = parseFloat(speedSlider.value) - 0.1;
+                speedSlider.oninput();
+                break;
+        }
+    });
+
+    // 按鈕控制
+    document.getElementById('btnNext').onclick = () => audio.currentTime += 5;
+    document.getElementById('btnPrev').onclick = () => audio.currentTime -= 5;
+
+    // --- 核心：繪製音樂對稱波紋 (Symmetric Bar Visualizer) ---
+    function drawWaveform() {
+        requestAnimationFrame(drawWaveform); // 迴圈繪製
+        
+        analyser.getByteFrequencyData(dataArray); // 取得頻率資料
+
+        // 重新設定畫布大小 (維持解析度)
+        canvas.width = canvas.offsetWidth;
+        canvas.height = canvas.offsetHeight;
+
+        const width = canvas.width;
+        const height = canvas.height;
+        const centerY = height / 2; // 中間線
+
+        // 清除畫布，使用全黑
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, width, height);
+
+        // 設定波紋漸層色
+        const gradient = ctx.createLinearGradient(0, height * 0.2, 0, height * 0.8);
+        gradient.addColorStop(0, '#13813a');   // 深綠 (上下邊緣)
+        gradient.addColorStop(0.5, '#1db954'); // 亮綠 (中間線)
+        gradient.addColorStop(1, '#13813a');   // 深綠 (上下邊緣)
+
+        // 設定波紋條狀圖參數
+        const bufferLength = dataArray.length;
+        const totalBars = bufferLength * 0.8; // 只畫前 80% 的頻率，因為高頻通常沒聲音
+        const barWidth = (width / totalBars) * 0.7; // 寬度
+        const barGap = (width / totalBars) * 0.3;   // 間距
+        
+        // 加上發光效果
+        ctx.shadowBlur = 12;
+        ctx.shadowColor = 'rgba(29, 185, 84, 0.5)';
+
+        let x = 0;
+
+        for (let i = 0; i < totalBars; i++) {
+            // 將 0~255 的數值對應到畫布高度的一半，並縮放
+            // 加上基礎高度 5px，確保沒聲音時也有一條線
+            const barHeight = (dataArray[i] / 255.0) * centerY * 0.9 + 5; 
+
+            // 計算圓角長方形的四角座標 (從中間線出發)
+            const yTop = centerY - barHeight;
+            const yBottom = centerY + barHeight;
+            const currentBarHeight = barHeight * 2; // 上下對稱，總高度為兩倍
+
+            // 使用 Canvas 的 roundRect 繪製圓角條狀圖
+            ctx.fillStyle = gradient;
+            ctx.beginPath();
+            if (ctx.roundRect) {
+                // 如果瀏覽器支援 roundRect
+                ctx.roundRect(x, yTop, barWidth, currentBarHeight, barWidth / 2); // 圓角半徑為寬度的一半
+            } else {
+                // 老舊瀏覽器降級方案 (不圓角)
+                ctx.rect(x, yTop, barWidth, currentBarHeight);
+            }
+            ctx.fill();
+            
+            x += barWidth + barGap; // 移到下一根
+        }
+    }
+</script>
+
+</body>
+</html>
